@@ -14,6 +14,9 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -27,13 +30,18 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import android.widget.Toast
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
 import java.util.Locale
 
 class MainActivity : ComponentActivity() {
@@ -105,6 +113,7 @@ private fun TodayScreen() {
     var adding by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<Task?>(null) }
     var settings by remember { mutableStateOf(false) }
+    var exporting by remember { mutableStateOf(false) }
 
     LazyColumn(
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 32.dp),
@@ -117,6 +126,9 @@ private fun TodayScreen() {
                     Muted(LocalDate.now().format(DateTimeFormatter.ofPattern("M월 d일 EEEE", Locale.KOREAN)), size = 14)
                     Spacer(Modifier.height(2.dp))
                     Text("오늘 할 일", style = MaterialTheme.typography.headlineLarge)
+                }
+                IconButton(onClick = { exporting = true }) {
+                    Icon(Icons.Rounded.IosShare, "전체 일정 텍스트로", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 IconButton(onClick = { settings = true }) {
                     Icon(Icons.Rounded.Settings, "설정", tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -161,7 +173,7 @@ private fun TodayScreen() {
             }
         }
 
-        item { SectionTitle("남은 일 · 우선순위 순") }
+        item { SectionTitle("남은 일 · 마감일 가까운 순") }
         if (open.isEmpty()) item {
             SoftCard {
                 Text("남은 일이 없어요", style = MaterialTheme.typography.titleMedium)
@@ -169,35 +181,44 @@ private fun TodayScreen() {
                 Muted("아침에 말로 오늘 할 일을 정리하거나, 직접 추가해 보세요.")
             }
         }
-        items(open, key = { it.id }) { t -> TaskCard(t, todayStr, onEdit = { editing = t }) }
+        items(open, key = { it.id }) { t ->
+            TaskCard(t, todayStr, onEdit = { editing = t }, onDuplicate = { editing = TaskStore.duplicate(ctx, t.id) })
+        }
 
         if (done.isNotEmpty()) {
             item { SectionTitle("오늘 완료 ${done.size}") }
-            items(done, key = { "d" + it.id }) { t -> TaskCard(t, todayStr, onEdit = { editing = t }) }
+            items(done, key = { "d" + it.id }) { t ->
+                TaskCard(t, todayStr, onEdit = { editing = t }, onDuplicate = { editing = TaskStore.duplicate(ctx, t.id) })
+            }
         }
     }
 
-    if (adding) TaskEditDialog("할 일 추가", onDismiss = { adding = false }) { text, p ->
-        TaskStore.add(ctx, text, p); adding = false
+    if (adding) TaskEditDialog("할 일 추가", onDismiss = { adding = false }) { text, p, due ->
+        TaskStore.add(ctx, text, p, due); adding = false
     }
     editing?.let { t ->
-        TaskEditDialog("할 일 수정", t.text, t.priority, onDismiss = { editing = null }) { text, p ->
-            TaskStore.update(ctx, t.id) { it.copy(text = text.trim(), priority = p) }; editing = null
+        key(t.id) {
+            TaskEditDialog("할 일 수정", t.text, t.priority, t.due, onDismiss = { editing = null }) { text, p, due ->
+                TaskStore.update(ctx, t.id) { it.copy(text = text.trim(), priority = p, due = due) }; editing = null
+            }
         }
     }
     if (settings) SettingsDialog(carryCount) { settings = false }
+    if (exporting) ExportDialog { exporting = false }
 }
 
 @Composable
-private fun TaskCard(t: Task, today: String, onEdit: () -> Unit) {
+private fun TaskCard(t: Task, today: String, onEdit: () -> Unit, onDuplicate: () -> Unit) {
     val ctx = LocalContext.current
+    val clip = LocalClipboardManager.current
+    val late = t.isLate(today)
     var menu by remember { mutableStateOf(false) }
     SoftCard(padding = 0) {
         Row(
             Modifier.clickable { onEdit() }.padding(start = 14.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            PriorityBar(if (t.done) 3 else t.priority)
+            PriorityBar(if (t.done) 3 else if (late) 1 else t.priority)
             IconButton(onClick = { TaskStore.setDone(ctx, t.id, !t.done) }) {
                 Icon(
                     if (t.done) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
@@ -216,7 +237,10 @@ private fun TaskCard(t: Task, today: String, onEdit: () -> Unit) {
                     Spacer(Modifier.height(6.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         PriorityChip(t.priority) { TaskStore.setPriority(ctx, t.id, Pri.next(t.priority)) }
-                        if (t.isCarry(today)) {
+                        if (t.due != null) {
+                            Spacer(Modifier.width(6.dp))
+                            DueTag(t.due, today)
+                        } else if (t.isCarry(today)) {
                             Spacer(Modifier.width(8.dp))
                             val d = LocalDate.parse(t.date)
                             Muted("밀림 · ${d.monthValue}/${d.dayOfMonth}부터", size = 12)
@@ -240,6 +264,14 @@ private fun TaskCard(t: Task, today: String, onEdit: () -> Unit) {
                     HorizontalDivider()
                     DropdownMenuItem(text = { Text("수정") }, leadingIcon = { Icon(Icons.Rounded.Edit, null) },
                         onClick = { menu = false; onEdit() })
+                    DropdownMenuItem(text = { Text("복사 (항목 하나 더)") }, leadingIcon = { Icon(Icons.Rounded.ControlPointDuplicate, null) },
+                        onClick = { menu = false; onDuplicate() })
+                    DropdownMenuItem(text = { Text("글자 복사") }, leadingIcon = { Icon(Icons.Rounded.ContentCopy, null) },
+                        onClick = {
+                            menu = false
+                            clip.setText(AnnotatedString(t.text + (t.due?.let { " (~${dueLabel(it)})" } ?: "")))
+                            Toast.makeText(ctx, "복사했어요", Toast.LENGTH_SHORT).show()
+                        })
                     DropdownMenuItem(
                         text = { Text("삭제", color = MaterialTheme.colorScheme.error) },
                         leadingIcon = { Icon(Icons.Rounded.Delete, null, tint = MaterialTheme.colorScheme.error) },
@@ -248,6 +280,52 @@ private fun TaskCard(t: Task, today: String, onEdit: () -> Unit) {
             }
         }
     }
+}
+
+/** 마감일 꼬리표: 지나면 빨간 '지연', 오늘·내일은 주황, 그 뒤는 D-n */
+@Composable
+private fun DueTag(due: String, today: String) {
+    val n = ChronoUnit.DAYS.between(LocalDate.parse(today), LocalDate.parse(due))
+    val d = LocalDate.parse(due)
+    val md = "${d.monthValue}/${d.dayOfMonth}"
+    when {
+        n < 0 -> Tag("지연 ${-n}일 · ~$md", Color(0xFFF04438))
+        n == 0L -> Tag("오늘 마감", Color(0xFFF79009))
+        n == 1L -> Tag("내일 마감 · $md", Color(0xFFF79009))
+        else -> Tag("~$md · D-$n", MaterialTheme.colorScheme.primary)
+    }
+}
+
+@Composable
+private fun ExportDialog(onClose: () -> Unit) {
+    val ctx = LocalContext.current
+    val clip = LocalClipboardManager.current
+    val text = remember { TaskStore.exportText(ctx) }
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("전체 일정 (To-do)") },
+        text = {
+            Box(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                SelectionContainer { Text(text, style = MaterialTheme.typography.bodyMedium) }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                clip.setText(AnnotatedString(text))
+                Toast.makeText(ctx, "전체 일정을 복사했어요", Toast.LENGTH_SHORT).show()
+                onClose()
+            }) { Text("복사") }
+        },
+        dismissButton = {
+            Row {
+                TextButton(onClick = {
+                    ctx.startActivity(Intent.createChooser(
+                        Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text), "공유"))
+                }) { Text("공유") }
+                TextButton(onClick = onClose) { Text("닫기") }
+            }
+        }
+    )
 }
 
 @Composable

@@ -1,5 +1,6 @@
 package com.plancheck.app
 
+import android.app.DatePickerDialog
 import android.app.TimePickerDialog
 import android.content.Context
 import androidx.compose.foundation.BorderStroke
@@ -27,6 +28,10 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Typography
+import androidx.compose.ui.platform.LocalContext
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
@@ -172,16 +177,31 @@ fun PriorityPicker(selected: Int, onSelect: (Int) -> Unit) {
     }
 }
 
+/** 작은 색깔 꼬리표 (마감일·지연 표시용) */
+@Composable
+fun Tag(text: String, c: Color) {
+    Box(
+        Modifier.clip(RoundedCornerShape(50)).background(c.copy(alpha = 0.13f))
+            .padding(horizontal = 10.dp, vertical = 4.dp)
+    ) { Text(text, color = c, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
+}
+
+fun dueLabel(due: String): String =
+    LocalDate.parse(due).format(DateTimeFormatter.ofPattern("M/d (E)", Locale.KOREAN))
+
 @Composable
 fun TaskEditDialog(
     title: String,
     initialText: String = "",
     initialPriority: Int = 2,
+    initialDue: String? = null,
     onDismiss: () -> Unit,
-    onSave: (String, Int) -> Unit
+    onSave: (String, Int, String?) -> Unit
 ) {
+    val ctx = LocalContext.current
     var text by remember { mutableStateOf(initialText) }
     var pri by remember { mutableStateOf(initialPriority) }
+    var due by remember { mutableStateOf(initialDue) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
@@ -193,13 +213,33 @@ fun TaskEditDialog(
                     modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)
                 )
                 Spacer(Modifier.height(14.dp))
+                Muted("마감일")
+                Spacer(Modifier.height(4.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = {
+                        val d = due?.let { LocalDate.parse(it) } ?: LocalDate.now()
+                        DatePickerDialog(ctx, { _, y, m, dd ->
+                            due = LocalDate.of(y, m + 1, dd).toString()
+                        }, d.year, d.monthValue - 1, d.dayOfMonth).show()
+                    }) { Text(due?.let { dueLabel(it) } ?: "날짜 선택") }
+                    if (due != null) TextButton(onClick = { due = null }) {
+                        Text("지우기", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
                 Muted("우선순위")
                 Spacer(Modifier.height(8.dp))
                 PriorityPicker(pri) { pri = it }
             }
         },
         confirmButton = {
-            TextButton(onClick = { if (text.isNotBlank()) onSave(text, pri) }) { Text("저장") }
+            TextButton(onClick = {
+                if (text.isNotBlank()) {
+                    // 날짜를 안 골랐으면 글 속의 "[12/18]" 같은 날짜를 마감일로 쓴다
+                    val (t, d) = if (due != null) text.trim() to due else DueParser.extract(text.trim())
+                    onSave(t, pri, d)
+                }
+            }) { Text("저장") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("취소") } }
     )

@@ -41,7 +41,7 @@ private fun CheckScreen(onClose: () -> Unit) {
     val ctx = LocalContext.current
     val today = TaskStore.today()
     // 화면을 연 시점의 목록을 고정 (체크해도 순서가 안 바뀌게)
-    val list = remember { (TaskStore.open(ctx) + TaskStore.doneToday(ctx)).sortedWith(compareBy({ it.priority }, { it.date })) }
+    val list = remember { (TaskStore.open(ctx) + TaskStore.doneToday(ctx)).sortedWith(TaskStore.order) }
     val state = remember { mutableStateMapOf<Long, Boolean>().apply { list.filter { it.done }.forEach { put(it.id, true) } } }
     val doneN = state.values.count { it }
     val failN = state.values.count { !it }

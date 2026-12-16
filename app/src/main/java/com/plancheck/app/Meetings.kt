@@ -8,6 +8,7 @@ import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import androidx.compose.runtime.mutableStateOf
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -40,6 +41,8 @@ data class Meeting(
 
 object MeetingStore {
     private const val PREF = "meetings"
+    val version = mutableStateOf(0)
+    fun bump() { version.value = version.value + 1 }
     private fun p(ctx: Context) = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
 
     @Synchronized
@@ -53,6 +56,7 @@ object MeetingStore {
     private fun saveAll(ctx: Context, list: List<Meeting>) {
         val arr = JSONArray(); list.forEach { arr.put(it.toJson()) }
         p(ctx).edit().putString("list", arr.toString()).apply()
+        bump()
     }
 
     fun get(ctx: Context, id: Long) = all(ctx).firstOrNull { it.id == id }
@@ -80,7 +84,7 @@ object MeetingStore {
     fun clearDraft(ctx: Context) = p(ctx).edit().remove("draft").remove("draft_at").apply()
 
     fun apiKey(ctx: Context): String = p(ctx).getString("api_key", "") ?: ""
-    fun setApiKey(ctx: Context, k: String) = p(ctx).edit().putString("api_key", k.trim()).apply()
+    fun setApiKey(ctx: Context, k: String) { p(ctx).edit().putString("api_key", k.trim()).apply(); bump() }
 }
 
 object Summarizer {

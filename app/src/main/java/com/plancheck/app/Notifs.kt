@@ -10,77 +10,55 @@ import android.media.AudioAttributes
 import android.media.RingtoneManager
 
 object Notifs {
-    private const val CH_MORNING = "morning_alarm"
-    private const val CH_CHECK = "task_check"
+    private const val CH_ALARM = "daily_alarm"
     const val ID_MORNING = 1
+    const val ID_EVENING = 2
 
     private fun nm(ctx: Context) = ctx.getSystemService(NotificationManager::class.java)
 
     fun createChannels(ctx: Context) {
-        val alarmAttrs = AudioAttributes.Builder()
+        val attrs = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_ALARM)
             .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build()
-        val morning = NotificationChannel(CH_MORNING, "아침 계획 알람", NotificationManager.IMPORTANCE_HIGH).apply {
-            description = "매일 아침 계획 입력 알람"
-            setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM), alarmAttrs)
-            enableVibration(true)
-            setBypassDnd(true)
-        }
-        val check = NotificationChannel(CH_CHECK, "계획 확인", NotificationManager.IMPORTANCE_HIGH).apply {
-            description = "계획 시간마다 완료 여부 확인"
+        val ch = NotificationChannel(CH_ALARM, "아침·저녁 알람", NotificationManager.IMPORTANCE_HIGH).apply {
+            description = "아침 계획 입력, 저녁 완료 체크 알람"
+            setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM), attrs)
             enableVibration(true)
         }
-        nm(ctx).createNotificationChannels(listOf(morning, check))
+        nm(ctx).createNotificationChannel(ch)
     }
 
-    fun showMorning(ctx: Context) {
+    private fun show(ctx: Context, id: Int, target: Class<*>, title: String, text: String) {
         createChannels(ctx)
         val open = PendingIntent.getActivity(
-            ctx, 10,
-            Intent(ctx, MorningActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            ctx, 10 + id,
+            Intent(ctx, target).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val left = TaskStore.carryover(ctx).size
-        val text = if (left > 0) "밀린 일 ${left}개가 있어요. 눌러서 오늘 계획을 말해주세요."
-        else "눌러서 오늘 계획을 말해주세요."
-        val n = Notification.Builder(ctx, CH_MORNING)
-            .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
-            .setContentTitle("☀️ 좋은 아침! 오늘 계획 세울 시간")
+        val n = Notification.Builder(ctx, CH_ALARM)
+            .setSmallIcon(R.drawable.ic_stat_check)
+            .setColor(0xFF2F6BFF.toInt())
+            .setContentTitle(title)
             .setContentText(text)
             .setCategory(Notification.CATEGORY_ALARM)
             .setContentIntent(open)
             .setFullScreenIntent(open, true)
             .setAutoCancel(true)
-            .setOngoing(true)
             .build()
-        n.flags = n.flags or Notification.FLAG_INSISTENT   // 확인할 때까지 계속 울림
-        nm(ctx).notify(ID_MORNING, n)
+        n.flags = n.flags or Notification.FLAG_INSISTENT   // 열어볼 때까지 울림
+        nm(ctx).notify(id, n)
     }
 
-    fun cancelMorning(ctx: Context) = nm(ctx).cancel(ID_MORNING)
-
-    fun showCheck(ctx: Context, task: Task) {
-        createChannels(ctx)
-        val req = Scheduler.reqCode(task.id)
-        fun action(label: String, act: String) = Notification.Action.Builder(
-            null, label, Scheduler.receiverPi(ctx, act, req, task.id)
-        ).build()
-        val open = PendingIntent.getActivity(
-            ctx, req, Intent(ctx, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
-        )
-        val n = Notification.Builder(ctx, CH_CHECK)
-            .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
-            .setContentTitle("⏰ ${task.timeLabel()}  ${task.text}")
-            .setContentText("했나요? 못 하면 내일 아침에 다시 알려드려요.")
-            .setCategory(Notification.CATEGORY_REMINDER)
-            .setContentIntent(open)
-            .setAutoCancel(true)
-            .addAction(action("✅ 완료", Scheduler.ACTION_DONE))
-            .addAction(action("30분 뒤", Scheduler.ACTION_SNOOZE))
-            .addAction(action("못 함", Scheduler.ACTION_NOT_DONE))
-            .build()
-        nm(ctx).notify(req, n)
+    fun showMorning(ctx: Context) {
+        val left = TaskStore.carryover(ctx).size
+        show(ctx, ID_MORNING, MorningActivity::class.java, "좋은 아침이에요",
+            if (left > 0) "밀린 일 ${left}개 · 눌러서 오늘 할 일을 말해주세요" else "눌러서 오늘 할 일을 말해주세요")
     }
 
-    fun cancelCheck(ctx: Context, id: Long) = nm(ctx).cancel(Scheduler.reqCode(id))
+    fun showEvening(ctx: Context, open: Int) {
+        show(ctx, ID_EVENING, CheckActivity::class.java, "오늘 할 일 체크할 시간",
+            "남은 일 ${open}개 · 했는지 체크해 주세요")
+    }
+
+    fun cancel(ctx: Context, id: Int) = nm(ctx).cancel(id)
 }

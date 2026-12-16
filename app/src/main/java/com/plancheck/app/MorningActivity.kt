@@ -1,213 +1,223 @@
 package com.plancheck.app
 
-import android.app.Activity
-import android.app.TimePickerDialog
-import android.content.ActivityNotFoundException
 import android.content.Intent
-import android.graphics.Color
 import android.os.Bundle
 import android.speech.RecognizerIntent
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
-import android.text.InputType
 import android.view.WindowManager
-import android.widget.EditText
-import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import java.time.LocalDate
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-/** 아침 화면: 밀린 일 읽어주기 → 음성으로 계획 입력 → 정리 → 확인 후 저장/예약 */
-class MorningActivity : Activity() {
-    companion object {
-        const val EXTRA_MANUAL = "manual"
-        private const val REQ_SPEECH = 42
-    }
+/** 아침 화면: 밀린 일 읽어주기 → 음성으로 오늘 할 일 → 우선순위 정리 → 저장 */
+class MorningActivity : ComponentActivity() {
+    companion object { const val EXTRA_MANUAL = "manual" }
 
-    private class Draft(var text: String, var hour: Int, var minute: Int, val originalId: Long? = null)
-
-    private lateinit var root: LinearLayout
-    private lateinit var carryBox: LinearLayout
-    private lateinit var draftBox: LinearLayout
-    private lateinit var rawInput: EditText
-    private val drafts = mutableListOf<Draft>()
     private var tts: TextToSpeech? = null
+    private val listenSignal = mutableStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        Notifs.cancelMorning(this)
-
-        root = vbox()
-        setContentView(ScrollView(this).apply { addView(root) })
-
-        val d = LocalDate.now()
-        root.addView(label("☀️ 좋은 아침이에요", 24f, bold = true))
-        root.addView(label("${d.monthValue}월 ${d.dayOfMonth}일 오늘 계획을 말해주세요", 15f, color = Color.GRAY))
-
-        root.addView(section("📦 밀린 일"))
-        carryBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        root.addView(carryBox)
-        renderCarry()
-
-        root.addView(section("🎤 오늘 계획"))
-        root.addView(label("예) 9시에 회의 준비, 10시 반 메일 정리, 오후 3시 보고서 작성", 13f, color = Color.GRAY))
-        root.addView(btn("🎤 말하기") { startVoice() })
-        rawInput = EditText(this).apply {
-            hint = "말한 내용이 여기 적혀요 (직접 입력·수정 가능)"
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
-            minLines = 2
-        }
-        root.addView(rawInput)
-        root.addView(btn("✨ 정리하기") { parseRaw() })
-
-        draftBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        root.addView(draftBox)
-        renderDrafts()
-
-        root.addView(btn("+ 항목 직접 추가", small = true) {
-            drafts.add(Draft("", -1, 0)); renderDrafts()
-        })
-        root.addView(btn("💾 저장하고 시간마다 확인 알림 받기") { save() })
-
+        Notifs.cancel(this, Notifs.ID_MORNING)
         val manual = intent.getBooleanExtra(EXTRA_MANUAL, false)
-        if (savedInstanceState == null) speakIntroThenListen(autoListen = !manual)
-    }
+        if (savedInstanceState == null && !manual) speakIntro()
 
-    // ---------- 밀린 일 ----------
-    private fun renderCarry() {
-        carryBox.removeAllViews()
-        val movedIds = drafts.mapNotNull { it.originalId }.toSet()
-        val carry = TaskStore.carryover(this).filterNot { it.id in movedIds }
-        if (carry.isEmpty()) {
-            carryBox.addView(label("밀린 일이 없어요 👍", 14f, color = Color.GRAY)); return
-        }
-        carry.forEach { t ->
-            val ld = LocalDate.parse(t.date)
-            carryBox.addView(label("${ld.monthValue}/${ld.dayOfMonth} ${t.timeLabel()} · ${t.text}", 15f))
-            carryBox.addView(hrow(
-                btn("오늘로", small = true) {
-                    drafts.add(Draft(t.text, -1, 0, t.id)); renderDrafts(); renderCarry()
-                },
-                btn("완료", small = true) {
-                    TaskStore.update(this, t.id) { it.done = true }; renderCarry()
-                },
-                btn("삭제", small = true) {
-                    TaskStore.delete(this, t.id); renderCarry()
-                }
-            ))
+        setContent {
+            PlanTheme {
+                MorningScreen(
+                    listenSignal = listenSignal.value,
+                    onDone = {
+                        startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP))
+                        finish()
+                    }
+                )
+            }
         }
     }
 
-    // ---------- 음성 ----------
-    private fun speakIntroThenListen(autoListen: Boolean) {
+    private fun speakIntro() {
         val carry = TaskStore.carryover(this)
         val msg = buildString {
             append("좋은 아침이에요. ")
             if (carry.isNotEmpty()) {
-                append("어제까지 못 한 일이 ${carry.size}개 있어요. ")
-                append(carry.take(5).joinToString(", ") { it.text })
-                append(". ")
+                append("밀린 일이 ${carry.size}개 있어요. ")
+                append(carry.take(5).joinToString(", ") { it.text }); append(". ")
             }
-            append("오늘 계획을 시간과 함께 말씀해 주세요.")
+            append("오늘 할 일을 말씀해 주세요.")
         }
         tts = TextToSpeech(this) { status ->
-            val engine = tts
-            if (status != TextToSpeech.SUCCESS || engine == null) {
-                if (autoListen) runOnUiThread { startVoice() }; return@TextToSpeech
-            }
-            engine.setLanguage(Locale.KOREAN)
-            engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            val e = tts
+            if (status != TextToSpeech.SUCCESS || e == null) { runOnUiThread { listenSignal.value++ }; return@TextToSpeech }
+            e.setLanguage(Locale.KOREAN)
+            e.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(id: String?) {}
-                override fun onDone(id: String?) { if (autoListen) runOnUiThread { startVoice() } }
+                override fun onDone(id: String?) { runOnUiThread { listenSignal.value++ } }
                 @Deprecated("Deprecated in Java")
-                override fun onError(id: String?) { if (autoListen) runOnUiThread { startVoice() } }
+                override fun onError(id: String?) { runOnUiThread { listenSignal.value++ } }
             })
-            engine.speak(msg, TextToSpeech.QUEUE_FLUSH, null, "intro")
+            e.speak(msg, TextToSpeech.QUEUE_FLUSH, null, "intro")
         }
     }
 
-    private fun startVoice() {
-        if (isFinishing) return
-        val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ko-KR")
-            putExtra(RecognizerIntent.EXTRA_PROMPT, "오늘 계획을 말해주세요")
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 3000L)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 3000L)
-        }
-        try {
-            @Suppress("DEPRECATION")
-            startActivityForResult(i, REQ_SPEECH)
-        } catch (e: ActivityNotFoundException) {
-            Toast.makeText(this, "음성 인식을 쓸 수 없어요. 직접 입력해 주세요.", Toast.LENGTH_LONG).show()
+    override fun onDestroy() { tts?.shutdown(); super.onDestroy() }
+}
+
+private class Draft(text: String, priority: Int) {
+    var text by mutableStateOf(text)
+    var priority by mutableStateOf(priority)
+    val key = System.nanoTime()
+}
+
+@Composable
+private fun MorningScreen(listenSignal: Int, onDone: () -> Unit) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val carry = remember { TaskStore.carryover(ctx) }
+    val drafts = remember { mutableStateListOf<Draft>() }
+
+    val speech = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        val spoken = r.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+        if (!spoken.isNullOrBlank()) {
+            val items = PlanParser.parse(spoken)
+            if (items.isEmpty()) drafts.add(Draft(spoken.trim(), 2))
+            else items.forEach { drafts.add(Draft(it.text, it.priority)) }
         }
     }
-
-    @Deprecated("Deprecated in Java")
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        @Suppress("DEPRECATION")
-        super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != REQ_SPEECH || resultCode != RESULT_OK) return
-        val spoken = data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull() ?: return
-        val prev = rawInput.text.toString().trim()
-        rawInput.setText(if (prev.isEmpty()) spoken else "$prev, $spoken")
-        parseRaw()
-    }
-
-    // ---------- 정리/편집 ----------
-    private fun parseRaw() {
-        val parsed = PlanParser.parse(rawInput.text.toString())
-        drafts.removeAll { it.originalId == null }   // 음성 결과만 다시 정리 (밀린 일에서 가져온 건 유지)
-        drafts.addAll(parsed.map { Draft(it.text, it.hour, it.minute) })
-        drafts.sortBy { if (it.hour < 0) 99 * 60 else it.hour * 60 + it.minute }
-        renderDrafts()
-    }
-
-    private fun renderDrafts() {
-        draftBox.removeAllViews()
-        if (drafts.isEmpty()) {
-            draftBox.addView(label("말하고 '정리하기'를 누르면 여기에 시간별로 정리돼요.", 13f, color = Color.GRAY)); return
+    val listen = {
+        val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ko-KR")
+            .putExtra(RecognizerIntent.EXTRA_PROMPT, "오늘 할 일을 말해주세요")
+            .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 3000L)
+        try { speech.launch(i) } catch (e: Exception) {
+            Toast.makeText(ctx, "음성 인식을 쓸 수 없어요. 직접 추가해 주세요.", Toast.LENGTH_LONG).show()
         }
-        draftBox.addView(label("확인하고 틀린 부분은 고쳐주세요 (시간 눌러서 변경)", 13f, color = Color.GRAY))
-        drafts.forEach { d ->
-            val timeBtn = btn(if (d.hour < 0) "시간?" else String.format("%02d:%02d", d.hour, d.minute), small = true) {
-                TimePickerDialog(this, { _, h, m -> d.hour = h; d.minute = m; renderDrafts() },
-                    if (d.hour < 0) 9 else d.hour, d.minute, false).show()
+    }
+    LaunchedEffect(listenSignal) { if (listenSignal > 0) listen() }
+
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        bottomBar = {
+            Surface(color = MaterialTheme.colorScheme.background) {
+                Row(
+                    Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 20.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(onClick = onDone, modifier = Modifier.height(54.dp), shape = RoundedCornerShape(16.dp)) {
+                        Text("건너뛰기")
+                    }
+                    val valid = drafts.filter { it.text.isNotBlank() }
+                    Button(
+                        onClick = {
+                            valid.forEach { TaskStore.add(ctx, it.text, it.priority) }
+                            Toast.makeText(ctx, "${valid.size}개 저장했어요", Toast.LENGTH_SHORT).show()
+                            onDone()
+                        },
+                        enabled = valid.isNotEmpty(),
+                        modifier = Modifier.weight(1f).height(54.dp), shape = RoundedCornerShape(16.dp)
+                    ) { Text(if (valid.isEmpty()) "저장" else "${valid.size}개 저장하기") }
+                }
             }
-            val edit = EditText(this).apply {
-                setText(d.text)
-                textSize = 15f
-                addTextChangedListener(object : android.text.TextWatcher {
-                    override fun afterTextChanged(s: android.text.Editable?) { d.text = s.toString() }
-                    override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-                    override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-                })
+        }
+    ) { pad ->
+        Column(
+            Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 20.dp)
+        ) {
+            Muted(LocalDate.now().format(DateTimeFormatter.ofPattern("M월 d일 EEEE", Locale.KOREAN)), size = 14)
+            Spacer(Modifier.height(2.dp))
+            Text("좋은 아침이에요", style = MaterialTheme.typography.headlineLarge)
+
+            if (carry.isNotEmpty()) {
+                SectionTitle("밀린 일 ${carry.size}개 · 오늘 목록에 그대로 이어져요")
+                SoftCard {
+                    carry.take(6).forEachIndexed { i, t ->
+                        if (i > 0) Spacer(Modifier.height(10.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.size(8.dp).clip(CircleShape).background(Pri.color(t.priority)))
+                            Spacer(Modifier.width(10.dp))
+                            Text(t.text, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                        }
+                    }
+                    if (carry.size > 6) { Spacer(Modifier.height(8.dp)); Muted("외 ${carry.size - 6}개") }
+                }
             }
-            val del = btn("✕", small = true) { drafts.remove(d); renderDrafts(); renderCarry() }
-            draftBox.addView(hrow(timeBtn, edit.weight(), del))
-        }
-    }
 
-    private fun save() {
-        val valid = drafts.filter { it.text.isNotBlank() }
-        if (valid.isEmpty()) {
-            Toast.makeText(this, "저장할 계획이 없어요", Toast.LENGTH_SHORT).show(); return
-        }
-        val today = TaskStore.today()
-        val tasks = valid.map { Task(TaskStore.newId(this), it.text.trim(), today, it.hour, it.minute) }
-        valid.mapNotNull { it.originalId }.forEach { TaskStore.delete(this, it) }
-        TaskStore.add(this, tasks)
-        tasks.forEach { Scheduler.scheduleTask(this, it) }
-        val timed = tasks.count { it.hour >= 0 }
-        Toast.makeText(this, "${tasks.size}개 저장! ${timed}개는 시간 되면 확인할게요", Toast.LENGTH_LONG).show()
-        startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP))
-        finish()
-    }
+            Spacer(Modifier.height(28.dp))
+            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                Box(
+                    Modifier.size(104.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primaryContainer)
+                        .clickable { listen() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(Modifier.size(78.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary),
+                        contentAlignment = Alignment.Center) {
+                        Icon(Icons.Rounded.Mic, "말하기", tint = Color.White, modifier = Modifier.size(36.dp))
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                Text(if (drafts.isEmpty()) "눌러서 오늘 할 일을 말해주세요" else "더 말하기",
+                    style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(4.dp))
+                Text("예) 보고서 작성 중요, 메일 회신하고 팀 회의 준비, 시간 되면 은행 가기",
+                    fontSize = 13.sp, textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
 
-    override fun onDestroy() {
-        tts?.shutdown()
-        super.onDestroy()
+            if (drafts.isNotEmpty()) {
+                SectionTitle("오늘 추가할 일 · 칩을 눌러 우선순위 변경")
+                drafts.sortedBy { it.priority }.forEach { d ->
+                    key(d.key) {
+                        SoftCard(padding = 0, modifier = Modifier.padding(bottom = 8.dp)) {
+                            Row(Modifier.padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                PriorityChip(d.priority) { d.priority = Pri.next(d.priority) }
+                                Spacer(Modifier.width(10.dp))
+                                BasicTextField(
+                                    value = d.text, onValueChange = { d.text = it },
+                                    textStyle = TextStyle(fontSize = 16.sp, color = MaterialTheme.colorScheme.onSurface),
+                                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                    modifier = Modifier.weight(1f).padding(vertical = 10.dp)
+                                )
+                                IconButton(onClick = { drafts.remove(d) }) {
+                                    Icon(Icons.Rounded.Close, "빼기", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            TextButton(onClick = { drafts.add(Draft("", 2)) }) {
+                Icon(Icons.Rounded.Add, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("직접 입력")
+            }
+        }
     }
 }

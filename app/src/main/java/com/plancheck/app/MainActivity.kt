@@ -1,355 +1,341 @@
 package com.plancheck.app
 
 import android.Manifest
-import android.app.Activity
-import android.app.AlertDialog
 import android.app.NotificationManager
-import android.app.TimePickerDialog
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.Color
-import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import android.provider.Settings
-import android.speech.SpeechRecognizer
-import android.text.InputType
-import android.view.View
-import android.view.WindowManager
-import android.widget.Button
-import android.widget.EditText
-import android.widget.LinearLayout
-import android.widget.ScrollView
-import android.widget.TextView
-import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.unit.dp
 import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
-class MainActivity : Activity() {
-    companion object {
-        const val EXTRA_TAB = "tab"
-        private const val REQ_NOTI = 1
-        private const val REQ_MIC = 2
-    }
+class MainActivity : ComponentActivity() {
+    companion object { const val EXTRA_TAB = "tab" }
 
-    private lateinit var content: LinearLayout
-    private lateinit var scroll: ScrollView
-    private lateinit var tabPlan: Button
-    private lateinit var tabMeet: Button
-    private var tab = 0
-
-    // 회의 녹음 상태
-    private var recorder: MeetingRecorder? = null
-    private val transcript = StringBuilder()
-    private var partial = ""
-    private var startedAt = 0L
-    private var finishing = false
-    private var liveView: TextView? = null
-    private var timerView: TextView? = null
-    private val handler = Handler(Looper.getMainLooper())
-    private val tick = object : Runnable {
-        override fun run() { updateTimer(); handler.postDelayed(this, 1000) }
-    }
+    lateinit var rec: RecordingController
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         Notifs.createChannels(this)
-
-        tabPlan = btn("📋 오늘 계획") { switchTab(0) }
-        tabMeet = btn("🎙 회의록") { switchTab(1) }
-        val tabBar = hrow(tabPlan.weight(), tabMeet.weight()).apply { setPadding(dp(8), dp(4), dp(8), 0) }
-        content = vbox()
-        scroll = ScrollView(this).apply { addView(content) }
-        val outer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            addView(tabBar)
-            addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
-        }
-        setContentView(outer)
-
-        tab = savedInstanceState?.getInt(EXTRA_TAB) ?: intent.getIntExtra(EXTRA_TAB, 0)
-
+        Scheduler.scheduleAll(this)
+        rec = RecordingController(this)
+        rec.recoverDraft()
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTI)
-        Scheduler.rescheduleAll(this)
-        recoverDraft()
+        ) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+
+        val startTab = intent.getIntExtra(EXTRA_TAB, 0)
+        setContent { PlanTheme { MainScreen(rec, startTab) } }
     }
 
-    override fun onSaveInstanceState(out: Bundle) {
-        super.onSaveInstanceState(out); out.putInt(EXTRA_TAB, tab)
+    override fun onResume() {
+        super.onResume(); TaskStore.bump(); MeetingStore.bump()
     }
-
-    override fun onResume() { super.onResume(); render() }
 
     override fun onDestroy() {
-        // 녹음 중에 앱이 닫히면 지금까지 받아쓴 내용을 회의로 저장
-        if (recorder != null) { recorder?.stop {}; recorder = null; saveMeeting(openDetail = false) }
-        handler.removeCallbacksAndMessages(null)
+        rec.saveIfRecording()
         super.onDestroy()
     }
+}
 
-    private fun switchTab(t: Int) { tab = t; render(); scroll.scrollTo(0, 0) }
-
-    private fun render() {
-        listOf(tabPlan to 0, tabMeet to 1).forEach { (b, i) ->
-            b.setTypeface(null, if (tab == i) Typeface.BOLD else Typeface.NORMAL)
-            b.alpha = if (tab == i) 1f else 0.55f
-        }
-        content.removeAllViews()
-        liveView = null; timerView = null
-        if (tab == 0) renderPlan() else renderMeetings()
-    }
-
-    // ================= 탭 1: 오늘 계획 =================
-    private fun renderPlan() {
-        val today = LocalDate.now()
-        content.addView(label("📋 오늘 계획 · ${today.monthValue}/${today.dayOfMonth}", 22f, bold = true))
-        permissionWarnings()
-
-        val (mh, mm) = TaskStore.morningTime(this)
-        content.addView(btn("🎤 지금 오늘 계획 말하기") {
-            startActivity(Intent(this, MorningActivity::class.java).putExtra(MorningActivity.EXTRA_MANUAL, true))
-        })
-        content.addView(btn(String.format("⏰ 아침 알람  %02d:%02d  (변경)", mh, mm)) {
-            TimePickerDialog(this, { _, h, m ->
-                TaskStore.setMorningTime(this, h, m); Scheduler.scheduleMorning(this); render()
-            }, mh, mm, false).show()
-        })
-
-        content.addView(section("오늘"))
-        val todays = TaskStore.forDate(this, TaskStore.today())
-        if (todays.isEmpty()) content.addView(label("아직 오늘 계획이 없어요.", 14f, color = Color.GRAY))
-        todays.forEach { content.addView(taskRow(it, showDate = false)) }
-
-        val carry = TaskStore.carryover(this)
-        content.addView(section("📦 밀린 일 (${carry.size})"))
-        if (carry.isEmpty()) content.addView(label("밀린 일이 없어요 👍", 14f, color = Color.GRAY))
-        carry.forEach { content.addView(taskRow(it, showDate = true)) }
-        if (carry.isNotEmpty()) content.addView(btn("밀린 일 전체 삭제", small = true) {
-            AlertDialog.Builder(this).setMessage("밀린 일 ${carry.size}개를 모두 삭제할까요?")
-                .setPositiveButton("삭제") { _, _ -> carry.forEach { TaskStore.delete(this, it.id) }; render() }
-                .setNegativeButton("취소", null).show()
-        })
-    }
-
-    private fun taskRow(t: Task, showDate: Boolean): LinearLayout {
-        val date = if (showDate) LocalDate.parse(t.date).let { "${it.monthValue}/${it.dayOfMonth} " } else ""
-        val status = if (t.done) "✅" else "⏳"
-        val time = label("$status $date${t.timeLabel()}", 14f, color = Color.parseColor("#555555")).apply {
-            if (!showDate) setOnClickListener { pickTime(t) }
-        }
-        val text = label(t.text, 16f, color = if (t.done) Color.GRAY else Color.parseColor("#222222"))
-        return LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(4), 0, dp(4))
-            addView(hrow(time.weight(), btn(if (t.done) "되돌리기" else "완료", small = true) {
-                TaskStore.update(this@MainActivity, t.id) { it.done = !it.done }
-                TaskStore.get(this@MainActivity, t.id)?.let { Scheduler.scheduleTask(this@MainActivity, it) }
-                Notifs.cancelCheck(this@MainActivity, t.id)
-                render()
-            }, btn("삭제", small = true) {
-                Scheduler.cancelTask(this@MainActivity, t.id)
-                Notifs.cancelCheck(this@MainActivity, t.id)
-                TaskStore.delete(this@MainActivity, t.id)
-                render()
-            }))
-            addView(text)
-        }
-    }
-
-    private fun pickTime(t: Task) {
-        val h = if (t.hour < 0) 9 else t.hour
-        TimePickerDialog(this, { _, hh, mm ->
-            TaskStore.update(this, t.id) { it.hour = hh; it.minute = mm }
-            TaskStore.get(this, t.id)?.let { Scheduler.scheduleTask(this, it) }
-            render()
-        }, h, t.minute, false).show()
-    }
-
-    private fun permissionWarnings() {
-        val nm = getSystemService(NotificationManager::class.java)
-        if (!nm.areNotificationsEnabled()) {
-            content.addView(btn("⚠️ 알림이 꺼져 있어요 — 눌러서 켜기", small = true) {
-                startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                    .putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
-            })
-        }
-        if (!Scheduler.canExact(this) && Build.VERSION.SDK_INT >= 31) {
-            content.addView(btn("⚠️ 정확한 알람 권한 필요 — 눌러서 허용", small = true) {
-                startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:$packageName")))
-            })
-        }
-        if (Build.VERSION.SDK_INT >= 34 && !nm.canUseFullScreenIntent()) {
-            content.addView(btn("⚠️ 잠금화면 알람 표시 권한 — 눌러서 허용", small = true) {
-                startActivity(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, Uri.parse("package:$packageName")))
-            })
-        }
-    }
-
-    // ================= 탭 2: 회의록 =================
-    private fun renderMeetings() {
-        content.addView(label("🎙 회의록", 22f, bold = true))
-
-        if (recorder != null || finishing) {
-            val tv = label("", 28f, bold = true, color = Color.parseColor("#D32F2F"))
-            timerView = tv
-            content.addView(tv)
-            updateTimer()
-            content.addView(btn(if (finishing) "마무리하는 중…" else "■ 정지하고 회의록 만들기") {
-                if (!finishing) stopRecording()
-            })
-            content.addView(label("화면을 켠 채로 이 앱을 띄워두세요. 다른 앱으로 가면 받아쓰기가 멈출 수 있어요.",
-                12f, color = Color.GRAY))
-            content.addView(section("실시간 받아쓰기"))
-            val lv = label("", 15f).apply { setTextIsSelectable(true) }
-            liveView = lv
-            content.addView(lv)
-            updateLive()
-            return
-        }
-
-        content.addView(btn("● 녹음 시작") { startRecording() })
-        content.addView(label("녹음을 끄면 받아쓴 내용을 회의록(요약·결정사항·할 일)으로 정리해요.",
-            13f, color = Color.GRAY))
-
-        val hasKey = MeetingStore.apiKey(this).isNotEmpty()
-        content.addView(btn(if (hasKey) "🔑 자동 요약: 켜짐 (API 키 변경)" else "🔑 자동 요약 켜기 (Claude API 키 입력)",
-            small = true) { editApiKey() })
-
-        val list = MeetingStore.all(this)
-        content.addView(section("지난 회의록 (${list.size})"))
-        if (list.isEmpty()) content.addView(label("아직 녹음한 회의가 없어요.", 14f, color = Color.GRAY))
-        list.forEach { m ->
-            val box = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(4), dp(10), dp(4), dp(10))
-                setOnClickListener { openMeeting(m.id, false) }
-                addView(label("${m.dateLabel()} · ${m.durationLabel()}", 12f, color = Color.GRAY))
-                addView(label(m.title, 16f, bold = true))
-                val preview = m.summary.lineSequence().filterNot { it.startsWith("제목") }
-                    .joinToString(" ").replace("■", "").trim()
-                addView(label(
-                    if (preview.isNotEmpty()) preview.take(80) + "…" else "요약 전 · 눌러서 정리하기",
-                    13f, color = Color.parseColor("#666666")
-                ).apply { maxLines = 2 })
+@Composable
+private fun MainScreen(rec: RecordingController, startTab: Int) {
+    var tab by rememberSaveable { mutableStateOf(startTab) }
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        bottomBar = {
+            NavigationBar(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp) {
+                NavigationBarItem(
+                    selected = tab == 0, onClick = { tab = 0 },
+                    icon = { Icon(Icons.Rounded.TaskAlt, null) }, label = { Text("할 일") }
+                )
+                NavigationBarItem(
+                    selected = tab == 1, onClick = { tab = 1 },
+                    icon = { Icon(Icons.Rounded.Mic, null) }, label = { Text("회의록") }
+                )
             }
-            content.addView(box)
+        }
+    ) { pad ->
+        Box(Modifier.padding(pad).fillMaxSize()) {
+            if (tab == 0) TodayScreen() else MeetingsScreen(rec)
+        }
+    }
+}
+
+// ======================= 할 일 탭 =======================
+
+@Composable
+private fun TodayScreen() {
+    val ctx = LocalContext.current
+    val v by TaskStore.version
+    val todayStr = remember(v) { TaskStore.today() }
+    val open = remember(v) { TaskStore.open(ctx) }
+    val done = remember(v) { TaskStore.doneToday(ctx) }
+    val carryCount = open.count { it.isCarry(todayStr) }
+    val total = open.size + done.size
+
+    var adding by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf<Task?>(null) }
+    var settings by remember { mutableStateOf(false) }
+
+    LazyColumn(
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 32.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier.fillMaxSize()
+    ) {
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Muted(LocalDate.now().format(DateTimeFormatter.ofPattern("M월 d일 EEEE", Locale.KOREAN)), size = 14)
+                    Spacer(Modifier.height(2.dp))
+                    Text("오늘 할 일", style = MaterialTheme.typography.headlineLarge)
+                }
+                IconButton(onClick = { settings = true }) {
+                    Icon(Icons.Rounded.Settings, "설정", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+
+        item { PermissionCard() }
+
+        item {
+            SoftCard {
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Text("${done.size}", style = MaterialTheme.typography.headlineMedium,
+                        color = MaterialTheme.colorScheme.primary)
+                    Text(" / $total 완료", style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.padding(bottom = 3.dp))
+                    Spacer(Modifier.weight(1f))
+                    if (carryCount > 0) Muted("밀린 일 ${carryCount}개 포함", modifier = Modifier.padding(bottom = 4.dp))
+                }
+                Spacer(Modifier.height(12.dp))
+                ProgressLine(if (total == 0) 0f else done.size.toFloat() / total)
+                Spacer(Modifier.height(16.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(
+                        onClick = {
+                            ctx.startActivity(Intent(ctx, MorningActivity::class.java)
+                                .putExtra(MorningActivity.EXTRA_MANUAL, true))
+                        },
+                        modifier = Modifier.weight(1f).height(48.dp), shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Icon(Icons.Rounded.Mic, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp))
+                        Text("말로 추가")
+                    }
+                    FilledTonalButton(
+                        onClick = { adding = true },
+                        modifier = Modifier.weight(1f).height(48.dp), shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Icon(Icons.Rounded.Add, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp))
+                        Text("직접 추가")
+                    }
+                }
+            }
+        }
+
+        item { SectionTitle("남은 일 · 우선순위 순") }
+        if (open.isEmpty()) item {
+            SoftCard {
+                Text("남은 일이 없어요", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(4.dp))
+                Muted("아침에 말로 오늘 할 일을 정리하거나, 직접 추가해 보세요.")
+            }
+        }
+        items(open, key = { it.id }) { t -> TaskCard(t, todayStr, onEdit = { editing = t }) }
+
+        if (done.isNotEmpty()) {
+            item { SectionTitle("오늘 완료 ${done.size}") }
+            items(done, key = { "d" + it.id }) { t -> TaskCard(t, todayStr, onEdit = { editing = t }) }
         }
     }
 
-    private fun editApiKey() {
-        val input = EditText(this).apply {
-            hint = "sk-ant-..."
-            setText(MeetingStore.apiKey(this@MainActivity))
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-        }
-        AlertDialog.Builder(this)
-            .setTitle("Claude API 키")
-            .setMessage("console.anthropic.com 에서 발급한 키를 넣으면 녹음이 끝날 때 앱이 바로 회의록을 만들어요. " +
-                "비워두면 'Claude 앱으로 보내기'로 요약할 수 있어요.")
-            .setView(input)
-            .setPositiveButton("저장") { _, _ -> MeetingStore.setApiKey(this, input.text.toString()); render() }
-            .setNegativeButton("취소", null)
-            .show()
+    if (adding) TaskEditDialog("할 일 추가", onDismiss = { adding = false }) { text, p ->
+        TaskStore.add(ctx, text, p); adding = false
     }
-
-    private fun startRecording() {
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC); return
-        }
-        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            Toast.makeText(this, "이 폰에서 음성 인식을 쓸 수 없어요 (Google 앱 확인)", Toast.LENGTH_LONG).show(); return
-        }
-        transcript.clear(); partial = ""
-        startedAt = System.currentTimeMillis()
-        recorder = MeetingRecorder(this,
-            onPartial = { partial = it; updateLive() },
-            onFinal = {
-                if (transcript.isNotEmpty()) transcript.append(' ')
-                transcript.append(it.trim()); partial = ""
-                MeetingStore.saveDraft(this, startedAt, transcript.toString())
-                updateLive()
-            },
-            onFatal = { msg ->
-                Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
-                recorder = null; window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                handler.removeCallbacks(tick); render()
-            })
-        recorder?.start()
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        handler.post(tick)
-        render()
-    }
-
-    private fun stopRecording() {
-        finishing = true
-        render()
-        val r = recorder ?: return
-        r.stop {
-            recorder = null
-            finishing = false
-            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            handler.removeCallbacks(tick)
-            saveMeeting(openDetail = true)
-            render()
+    editing?.let { t ->
+        TaskEditDialog("할 일 수정", t.text, t.priority, onDismiss = { editing = null }) { text, p ->
+            TaskStore.update(ctx, t.id) { it.copy(text = text.trim(), priority = p) }; editing = null
         }
     }
+    if (settings) SettingsDialog(carryCount) { settings = false }
+}
 
-    private fun saveMeeting(openDetail: Boolean) {
-        if (partial.isNotBlank()) { transcript.append(' ').append(partial.trim()); partial = "" }
-        val text = transcript.toString().trim()
-        MeetingStore.clearDraft(this)
-        if (text.isEmpty()) {
-            Toast.makeText(this, "받아쓴 내용이 없어서 저장하지 않았어요", Toast.LENGTH_SHORT).show(); return
+@Composable
+private fun TaskCard(t: Task, today: String, onEdit: () -> Unit) {
+    val ctx = LocalContext.current
+    var menu by remember { mutableStateOf(false) }
+    SoftCard(padding = 0) {
+        Row(
+            Modifier.clickable { onEdit() }.padding(start = 14.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            PriorityBar(if (t.done) 3 else t.priority)
+            IconButton(onClick = { TaskStore.setDone(ctx, t.id, !t.done) }) {
+                Icon(
+                    if (t.done) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                    if (t.done) "완료 취소" else "완료",
+                    tint = if (t.done) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                    modifier = Modifier.size(26.dp)
+                )
+            }
+            Column(Modifier.weight(1f)) {
+                Text(
+                    t.text, style = MaterialTheme.typography.bodyLarge,
+                    textDecoration = if (t.done) TextDecoration.LineThrough else null,
+                    color = if (t.done) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface
+                )
+                if (!t.done) {
+                    Spacer(Modifier.height(6.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        PriorityChip(t.priority) { TaskStore.setPriority(ctx, t.id, Pri.next(t.priority)) }
+                        if (t.isCarry(today)) {
+                            Spacer(Modifier.width(8.dp))
+                            val d = LocalDate.parse(t.date)
+                            Muted("밀림 · ${d.monthValue}/${d.dayOfMonth}부터", size = 12)
+                        }
+                    }
+                }
+            }
+            Box {
+                IconButton(onClick = { menu = true }) {
+                    Icon(Icons.Rounded.MoreVert, "더보기", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    (1..3).forEach { p ->
+                        DropdownMenuItem(
+                            text = { Text("우선순위 ${Pri.label(p)}") },
+                            leadingIcon = { Box(Modifier.size(10.dp).clip(CircleShape).background(Pri.color(p))) },
+                            trailingIcon = { if (p == t.priority) Icon(Icons.Rounded.Check, null) },
+                            onClick = { TaskStore.setPriority(ctx, t.id, p); menu = false }
+                        )
+                    }
+                    HorizontalDivider()
+                    DropdownMenuItem(text = { Text("수정") }, leadingIcon = { Icon(Icons.Rounded.Edit, null) },
+                        onClick = { menu = false; onEdit() })
+                    DropdownMenuItem(
+                        text = { Text("삭제", color = MaterialTheme.colorScheme.error) },
+                        leadingIcon = { Icon(Icons.Rounded.Delete, null, tint = MaterialTheme.colorScheme.error) },
+                        onClick = { menu = false; TaskStore.delete(ctx, t.id) })
+                }
+            }
         }
-        val m = Meeting(
-            id = System.currentTimeMillis(),
-            title = "회의 " + java.text.SimpleDateFormat("M/d HH:mm", java.util.Locale.KOREAN)
-                .format(java.util.Date(startedAt)),
-            startedAt = startedAt,
-            durationSec = (System.currentTimeMillis() - startedAt) / 1000,
-            transcript = text
-        )
-        MeetingStore.add(this, m)
-        if (openDetail) openMeeting(m.id, autoSummarize = true)
     }
+}
 
-    private fun recoverDraft() {
-        val (at, text) = MeetingStore.draft(this) ?: return
-        if (text.isBlank()) { MeetingStore.clearDraft(this); return }
-        MeetingStore.add(this, Meeting(System.currentTimeMillis(), "회의 (복구됨)", at,
-            (System.currentTimeMillis() - at) / 1000, text))
-        MeetingStore.clearDraft(this)
-        Toast.makeText(this, "중간에 끊긴 회의 받아쓰기를 복구했어요", Toast.LENGTH_LONG).show()
-    }
-
-    private fun openMeeting(id: Long, autoSummarize: Boolean) {
-        startActivity(Intent(this, MeetingActivity::class.java)
-            .putExtra(MeetingActivity.EXTRA_ID, id)
-            .putExtra(MeetingActivity.EXTRA_AUTO, autoSummarize))
-    }
-
-    private fun updateTimer() {
-        val tv = timerView ?: return
-        val s = (System.currentTimeMillis() - startedAt) / 1000
-        tv.text = String.format("● %02d:%02d:%02d", s / 3600, (s / 60) % 60, s % 60)
-    }
-
-    private fun updateLive() {
-        val tv = liveView ?: return
-        val body = (transcript.toString() + " " + partial).trim()
-        tv.text = if (body.isEmpty()) "듣고 있어요… 말을 시작하세요" else body
-        scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
-    }
-
-    override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, results: IntArray) {
-        super.onRequestPermissionsResult(code, perms, results)
-        if (code == REQ_MIC) {
-            if (results.firstOrNull() == PackageManager.PERMISSION_GRANTED) startRecording()
-            else Toast.makeText(this, "녹음하려면 마이크 권한이 필요해요", Toast.LENGTH_LONG).show()
+@Composable
+private fun PermissionCard() {
+    val ctx = LocalContext.current
+    val v by TaskStore.version
+    val issues = remember(v) { permissionIssues(ctx) }
+    if (issues.isEmpty()) return
+    Card(
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)
+    ) {
+        Column(Modifier.padding(14.dp)) {
+            Text("알람이 제대로 울리려면 권한이 필요해요", style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onErrorContainer)
+            issues.forEach { (label, intent) ->
+                TextButton(onClick = { runCatching { ctx.startActivity(intent) } },
+                    contentPadding = PaddingValues(horizontal = 0.dp)) { Text("$label 허용하기 →") }
+            }
         }
+    }
+}
+
+private fun permissionIssues(ctx: Context): List<Pair<String, Intent>> {
+    val out = mutableListOf<Pair<String, Intent>>()
+    val nm = ctx.getSystemService(NotificationManager::class.java)
+    if (!nm.areNotificationsEnabled()) out += "알림" to Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+        .putExtra(Settings.EXTRA_APP_PACKAGE, ctx.packageName)
+    if (Build.VERSION.SDK_INT >= 31 && !Scheduler.canExact(ctx)) out += "정확한 알람" to
+        Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:${ctx.packageName}"))
+    if (Build.VERSION.SDK_INT >= 34 && !nm.canUseFullScreenIntent()) out += "잠금화면 알람" to
+        Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, Uri.parse("package:${ctx.packageName}"))
+    return out
+}
+
+@Composable
+private fun SettingsDialog(carryCount: Int, onClose: () -> Unit) {
+    val ctx = LocalContext.current
+    val v by TaskStore.version
+    val morning = remember(v) { TaskStore.morningTime(ctx) }
+    val evening = remember(v) { TaskStore.eveningTime(ctx) }
+    var confirmClear by remember { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("설정") },
+        text = {
+            Column {
+                SettingRow(Icons.Rounded.WbSunny, "아침 계획 알람", hm(morning.first, morning.second)) {
+                    pickTime(ctx, morning.first, morning.second) { h, m ->
+                        TaskStore.setMorningTime(ctx, h, m); Scheduler.scheduleAll(ctx)
+                    }
+                }
+                SettingRow(Icons.Rounded.NightsStay, "저녁 체크 알람", hm(evening.first, evening.second)) {
+                    pickTime(ctx, evening.first, evening.second) { h, m ->
+                        TaskStore.setEveningTime(ctx, h, m); Scheduler.scheduleAll(ctx)
+                    }
+                }
+                SettingRow(Icons.Rounded.Checklist, "지금 하루 체크하기", "") {
+                    ctx.startActivity(Intent(ctx, CheckActivity::class.java)); onClose()
+                }
+                if (carryCount > 0) SettingRow(Icons.Rounded.DeleteSweep, "밀린 일 모두 삭제", "${carryCount}개") {
+                    confirmClear = true
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onClose) { Text("닫기") } }
+    )
+    if (confirmClear) AlertDialog(
+        onDismissRequest = { confirmClear = false },
+        title = { Text("밀린 일 ${carryCount}개를 삭제할까요?") },
+        confirmButton = {
+            TextButton(onClick = { TaskStore.deleteCarryover(ctx); confirmClear = false }) {
+                Text("삭제", color = MaterialTheme.colorScheme.error)
+            }
+        },
+        dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("취소") } }
+    )
+}
+
+@Composable
+private fun SettingRow(icon: ImageVector, title: String, value: String, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { onClick() }.padding(vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(icon, null, tint = MaterialTheme.colorScheme.primary)
+        Spacer(Modifier.width(14.dp))
+        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+        if (value.isNotEmpty()) Text(value, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
     }
 }

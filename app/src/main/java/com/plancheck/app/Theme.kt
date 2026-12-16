@@ -25,6 +25,12 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Icon
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CalendarMonth
+import java.time.DayOfWeek
+import java.time.temporal.TemporalAdjusters
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Typography
@@ -179,11 +185,19 @@ fun PriorityPicker(selected: Int, onSelect: (Int) -> Unit) {
 
 /** 작은 색깔 꼬리표 (마감일·지연 표시용) */
 @Composable
-fun Tag(text: String, c: Color) {
+fun Tag(text: String, c: Color, onClick: (() -> Unit)? = null) {
     Box(
         Modifier.clip(RoundedCornerShape(50)).background(c.copy(alpha = 0.13f))
+            .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier)
             .padding(horizontal = 10.dp, vertical = 4.dp)
     ) { Text(text, color = c, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
+}
+
+/** 달력을 띄워 날짜를 고른다 (yyyy-MM-dd) */
+fun pickDate(ctx: Context, initial: String?, onPick: (String) -> Unit) {
+    val d = initial?.let { LocalDate.parse(it) } ?: LocalDate.now()
+    DatePickerDialog(ctx, { _, y, m, dd -> onPick(LocalDate.of(y, m + 1, dd).toString()) },
+        d.year, d.monthValue - 1, d.dayOfMonth).show()
 }
 
 fun dueLabel(due: String): String =
@@ -216,16 +230,33 @@ fun TaskEditDialog(
                 Muted("마감일")
                 Spacer(Modifier.height(4.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = {
-                        val d = due?.let { LocalDate.parse(it) } ?: LocalDate.now()
-                        DatePickerDialog(ctx, { _, y, m, dd ->
-                            due = LocalDate.of(y, m + 1, dd).toString()
-                        }, d.year, d.monthValue - 1, d.dayOfMonth).show()
-                    }) { Text(due?.let { dueLabel(it) } ?: "날짜 선택") }
+                    OutlinedButton(
+                        onClick = { pickDate(ctx, due) { due = it } },
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(Icons.Rounded.CalendarMonth, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(due?.let { dueLabel(it) } ?: "달력에서 선택")
+                    }
                     if (due != null) TextButton(onClick = { due = null }) {
                         Text("지우기", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
+                Spacer(Modifier.height(6.dp))
+                val now = LocalDate.now()
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(
+                        "오늘" to now,
+                        "내일" to now.plusDays(1),
+                        "이번 주 금" to now.with(TemporalAdjusters.nextOrSame(DayOfWeek.FRIDAY)),
+                        "다음 주 월" to now.with(TemporalAdjusters.next(DayOfWeek.MONDAY))
+                    ).forEach { (label, d) ->
+                        val v = d.toString()
+                        Tag(label, if (due == v) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant) { due = v }
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                Muted("글에 [12/18], ~12/18, 12월 18일까지 라고 써도 마감일로 인식해요", size = 11)
                 Spacer(Modifier.height(8.dp))
                 Muted("우선순위")
                 Spacer(Modifier.height(8.dp))

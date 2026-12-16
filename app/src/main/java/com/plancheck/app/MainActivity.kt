@@ -237,10 +237,13 @@ private fun TaskCard(t: Task, today: String, onEdit: () -> Unit, onDuplicate: ()
                     Spacer(Modifier.height(6.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         PriorityChip(t.priority) { TaskStore.setPriority(ctx, t.id, Pri.next(t.priority)) }
-                        if (t.due != null) {
-                            Spacer(Modifier.width(6.dp))
-                            DueTag(t.due, today)
-                        } else if (t.isCarry(today)) {
+                        Spacer(Modifier.width(6.dp))
+                        // 꼬리표를 누르면 달력이 떠서 마감일을 바로 바꿀 수 있다
+                        if (t.due != null) DueTag(t.due, today) { pickDate(ctx, t.due) { d -> TaskStore.update(ctx, t.id) { it.copy(due = d) } } }
+                        else Tag("+ 마감일", MaterialTheme.colorScheme.onSurfaceVariant) {
+                            pickDate(ctx, null) { d -> TaskStore.update(ctx, t.id) { it.copy(due = d) } }
+                        }
+                        if (t.due == null && t.isCarry(today)) {
                             Spacer(Modifier.width(8.dp))
                             val d = LocalDate.parse(t.date)
                             Muted("밀림 · ${d.monthValue}/${d.dayOfMonth}부터", size = 12)
@@ -264,6 +267,8 @@ private fun TaskCard(t: Task, today: String, onEdit: () -> Unit, onDuplicate: ()
                     HorizontalDivider()
                     DropdownMenuItem(text = { Text("수정") }, leadingIcon = { Icon(Icons.Rounded.Edit, null) },
                         onClick = { menu = false; onEdit() })
+                    DropdownMenuItem(text = { Text("마감일 변경") }, leadingIcon = { Icon(Icons.Rounded.CalendarMonth, null) },
+                        onClick = { menu = false; pickDate(ctx, t.due) { d -> TaskStore.update(ctx, t.id) { it.copy(due = d) } } })
                     DropdownMenuItem(text = { Text("복사 (항목 하나 더)") }, leadingIcon = { Icon(Icons.Rounded.ControlPointDuplicate, null) },
                         onClick = { menu = false; onDuplicate() })
                     DropdownMenuItem(text = { Text("글자 복사") }, leadingIcon = { Icon(Icons.Rounded.ContentCopy, null) },
@@ -284,15 +289,15 @@ private fun TaskCard(t: Task, today: String, onEdit: () -> Unit, onDuplicate: ()
 
 /** 마감일 꼬리표: 지나면 빨간 '지연', 오늘·내일은 주황, 그 뒤는 D-n */
 @Composable
-private fun DueTag(due: String, today: String) {
+private fun DueTag(due: String, today: String, onClick: () -> Unit) {
     val n = ChronoUnit.DAYS.between(LocalDate.parse(today), LocalDate.parse(due))
     val d = LocalDate.parse(due)
     val md = "${d.monthValue}/${d.dayOfMonth}"
     when {
-        n < 0 -> Tag("지연 ${-n}일 · ~$md", Color(0xFFF04438))
-        n == 0L -> Tag("오늘 마감", Color(0xFFF79009))
-        n == 1L -> Tag("내일 마감 · $md", Color(0xFFF79009))
-        else -> Tag("~$md · D-$n", MaterialTheme.colorScheme.primary)
+        n < 0 -> Tag("지연 ${-n}일 · ~$md", Color(0xFFF04438), onClick = onClick)
+        n == 0L -> Tag("오늘 마감", Color(0xFFF79009), onClick = onClick)
+        n == 1L -> Tag("내일 마감 · $md", Color(0xFFF79009), onClick = onClick)
+        else -> Tag("~$md · D-$n", MaterialTheme.colorScheme.primary, onClick = onClick)
     }
 }
 

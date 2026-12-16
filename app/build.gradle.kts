@@ -14,6 +14,14 @@ android {
         versionCode = 2
         versionName = "1.1"
     }
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("plancheck.keystore")
+            storePassword = "plancheck123"
+            keyAlias = "plancheck"
+            keyPassword = "plancheck123"
+        }
+    }
     buildTypes {
         release { isMinifyEnabled = false }
     }
